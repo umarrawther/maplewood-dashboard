@@ -3,6 +3,8 @@
     python -m maplewood                  scrape (hidden browser), save, open the dashboard
     python -m maplewood --show-browser   same, but you can watch the browser
     python -m maplewood --no-dashboard   scrape and save only
+    python -m maplewood --list-students  show the students on this account and stop
+    python -m maplewood --student "Name" use that student (parent accounts with several children)
 
 The flow is: credentials -> scraper (HTML) -> parser (objects) -> storage.
 Each arrow is a plain function call, so any step can be swapped or tested alone.
@@ -23,13 +25,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GRADES_JSON = PROJECT_ROOT / "grades.json"
 
 
-def refresh(show_browser: bool = False) -> Snapshot:
+def refresh(show_browser: bool = False, student: str | None = None) -> Snapshot:
     login = get_login()
     pages = scraper.fetch_pages(
         login,
         class_names_from=lambda html: [c.name for c in parser.parse_class_list(html)],
         show_browser=show_browser,
+        student=student,
     )
+    if pages.student:
+        print(f"Student: {pages.student}")
 
     courses = parser.parse_class_list(pages.class_list)
     print(f"Found {len(courses)} classes")
@@ -37,19 +42,36 @@ def refresh(show_browser: bool = False) -> Snapshot:
         course.assessments = parser.parse_markbook(pages.markbooks[course.name])
         print(f"  {course.name}: {len(course.assessments)} rows")
 
-    return Snapshot(taken_at=datetime.now(), courses=courses)
+    return Snapshot(taken_at=datetime.now(), courses=courses, student=pages.student)
+
+
+def list_students(show_browser: bool = False) -> list[str]:
+    return scraper.fetch_pages(get_login(), show_browser=show_browser, students_only=True).students
 
 
 def main() -> None:
     args = argparse.ArgumentParser(description="Maplewood grade dashboard")
     args.add_argument("--no-dashboard", action="store_true", help="don't open the window after scraping")
     args.add_argument("--show-browser", action="store_true", help="show the browser while scraping")
+    args.add_argument("--student", help="which student to read, for parent accounts with several children")
+    args.add_argument("--list-students", action="store_true", help="list the students on this account and stop")
     opts = args.parse_args()
+
+    if opts.list_students:
+        try:
+            names = list_students(opts.show_browser)
+        except scraper.ScrapeError as e:
+            sys.exit(f"Couldn't read the student list: {e}")
+        if names:
+            print("Students on this account:\n" + "\n".join(f"  {n}" for n in names))
+        else:
+            print("This account has one student (no picker), so --student isn't needed.")
+        return
 
     print("Refreshing grades from Maplewood...")
     start = time.perf_counter()
     try:
-        snapshot = refresh(show_browser=opts.show_browser)
+        snapshot = refresh(show_browser=opts.show_browser, student=opts.student)
     except scraper.LoginError as e:
         sys.exit(f"Login failed: {e}\nCheck the username and password in your .env file.")
     except scraper.NetworkError as e:

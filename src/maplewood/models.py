@@ -39,6 +39,7 @@ class Snapshot:
     """Everything from one refresh: when it ran and what it found."""
     taken_at: datetime
     courses: list[Course]
+    student: str | None = None  # set when the account has a student picker
 
     def to_dict(self) -> dict:
         data = asdict(self)

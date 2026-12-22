@@ -31,6 +31,13 @@ from playwright.sync_api import sync_playwright
 from .credentials import Login
 
 CONTENT_FRAME = "bottomRight"
+# The student picker on a parent account with more than one child. It's a
+# dropdown in a form named "Select", inside the "bottomTop" frame, which is
+# itself inside the "bottom" frame. Two frames deep is why the old code (which
+# searched the top-level page) never found it. With one child the form is empty.
+STUDENT_FRAME = "bottomTop"
+STUDENT_SELECT = "form[name='Select'] select"
+STUDENT_TIMEOUT_S = 30
 VIEWER_PATH = "/Viewer/"          # part of the URL once you're logged in
 MARKBOOK_HEADER = "Categories / Item"
 
@@ -63,6 +70,8 @@ class RawPages:
     """HTML collected from one refresh, before any parsing."""
     class_list: str
     markbooks: dict[str, str]  # class name -> markbook HTML
+    student: str | None = None          # who these marks belong to, if the account has a picker
+    students: list[str] | None = None   # everyone in the picker (empty for one-child accounts)
 
 
 # ---------- Helpers ----------
@@ -130,6 +139,65 @@ def _log_in(page: Page, login: Login) -> None:
         raise PortalTimeout("Logged in, but the main page never loaded.") from None
 
 
+def list_students(page: Page) -> list[str]:
+    """Names in the student picker, in order. Empty if the account has one child."""
+    frame = page.frame(name=STUDENT_FRAME)
+    if frame is None:
+        return []
+    return frame.eval_on_selector_all(
+        f"{STUDENT_SELECT} option",
+        "opts => opts.map(o => o.text.replace(/\\s+/g, ' ').trim()).filter(Boolean)",
+    )
+
+
+def current_student(page: Page) -> str | None:
+    frame = page.frame(name=STUDENT_FRAME)
+    if frame is None or frame.locator(STUDENT_SELECT).count() == 0:
+        return None
+    return frame.eval_on_selector(
+        STUDENT_SELECT,
+        "s => s.selectedIndex >= 0 ? s.options[s.selectedIndex].text.replace(/\\s+/g, ' ').trim() : null",
+    )
+
+
+def select_student(page: Page, name: str) -> None:
+    """Switch the portal to `name`'s marks, then wait for their class list.
+
+    Picks the name in the dropdown and submits the form (by its Go button if
+    there is one, otherwise by submitting the form directly). Then it waits
+    until the class list frame shows something different, which means the
+    other student's classes have loaded.
+    """
+    students = list_students(page)
+    if not students:
+        raise ScrapeError(f"This account has no student picker, so '{name}' can't be selected.")
+    match = next((s for s in students if s.lower() == name.strip().lower()), None)
+    if match is None:
+        raise ScrapeError(f"No student called '{name}'. Choices: {', '.join(students)}")
+    if current_student(page) == match:
+        return  # already showing this student
+
+    before = _frame_ready_html(page)
+    frame = page.frame(name=STUDENT_FRAME)
+    frame.select_option(STUDENT_SELECT, label=match)
+    go = frame.locator(
+        "form[name='Select'] input[type=submit], form[name='Select'] input[type=image], "
+        "form[name='Select'] input[type=button], form[name='Select'] button"
+    )
+    if go.count() > 0:
+        go.first.click()
+    else:
+        frame.eval_on_selector("form[name='Select']", "f => f.submit()")
+
+    # The class list frame may be replaced while this runs, so look it up fresh each time.
+    _wait_until(
+        page,
+        lambda: (lambda html: html if html and html != before else None)(_frame_ready_html(page)),
+        STUDENT_TIMEOUT_S,
+        f"{match}'s class list",
+    )
+
+
 def _open_markbook(page: Page, class_name: str) -> str:
     """Click this class on the class list and return its markbook HTML."""
     before = _frame_ready_html(page)
@@ -166,7 +234,8 @@ def _open_markbook(page: Page, class_name: str) -> str:
     return _wait_until(page, markbook_loaded, MARKBOOK_TIMEOUT_S, f"the {class_name} markbook")
 
 
-def _fetch_once(login: Login, class_names_from, show_browser: bool) -> RawPages:
+def _fetch_once(login: Login, class_names_from, show_browser: bool,
+                student: str | None = None, students_only: bool = False) -> RawPages:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not show_browser)
         try:
@@ -179,14 +248,25 @@ def _fetch_once(login: Login, class_names_from, show_browser: bool) -> RawPages:
                 raise
 
             _content_frame(page)
-            class_list_html = _wait_until(page, lambda: _frame_ready_html(page),
-                                          FRAME_TIMEOUT_S, "the class list to finish loading")
+            _wait_until(page, lambda: _frame_ready_html(page),
+                        FRAME_TIMEOUT_S, "the class list to finish loading")
 
+            students = list_students(page)
+            if students_only:
+                return RawPages(class_list="", markbooks={}, students=students)
+            if student:
+                select_student(page, student)
+            elif len(students) > 1:
+                print(f"  This account has {len(students)} students; using the one shown first "
+                      f"({current_student(page)}). Pick another with --student.")
+
+            class_list_html = _frame_ready_html(page)
             markbooks = {}
             for class_name in class_names_from(class_list_html):
                 print(f"  Opening {class_name}...")
                 markbooks[class_name] = _open_markbook(page, class_name)
-            return RawPages(class_list=class_list_html, markbooks=markbooks)
+            return RawPages(class_list=class_list_html, markbooks=markbooks,
+                            student=current_student(page), students=students)
         except Exception:
             if show_browser:
                 input("\nSomething went wrong. Look at the browser, then press Enter to close it...")
@@ -195,7 +275,8 @@ def _fetch_once(login: Login, class_names_from, show_browser: bool) -> RawPages:
             browser.close()
 
 
-def fetch_pages(login: Login, class_names_from, show_browser: bool = False,
+def fetch_pages(login: Login, class_names_from=None, show_browser: bool = False,
+                student: str | None = None, students_only: bool = False,
                 retries: int = 1, retry_delay_s: float = 5) -> RawPages:
     """Log in, read the class list, then open each class and collect its markbook.
 
@@ -208,7 +289,7 @@ def fetch_pages(login: Login, class_names_from, show_browser: bool = False,
     """
     for attempt in range(retries + 1):
         try:
-            return _fetch_once(login, class_names_from, show_browser)
+            return _fetch_once(login, class_names_from, show_browser, student, students_only)
         except (PortalTimeout, NetworkError) as e:
             if attempt == retries:
                 raise
