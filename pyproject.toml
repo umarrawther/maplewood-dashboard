@@ -10,7 +10,8 @@ requires-python = ">=3.10"
 dependencies = [
     "playwright>=1.40",
     "beautifulsoup4>=4.12",
-    "python-dotenv>=1.0",
+    "python-dotenv>=1.0",  # only for --import-env (moving an old .env login)
+    "keyring>=24",
     "PyQt6>=6.5",
 ]
 

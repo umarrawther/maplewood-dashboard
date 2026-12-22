@@ -12,7 +12,7 @@ Logs in to the Maplewood parent portal, reads every class's markbook, and shows 
 | `src/maplewood/parser.py` | Turns that HTML into Python objects (no browser, so it can be tested on saved pages) |
 | `src/maplewood/models.py` | The shared data shapes: `Course`, `Assessment`, `Snapshot` |
 | `src/maplewood/storage.py` | Saves results (JSON for now, SQLite later) |
-| `src/maplewood/credentials.py` | Where the login comes from (`.env` for now, Windows Credential Manager later) |
+| `src/maplewood/credentials.py` | Saves and loads the login (password in Windows Credential Manager via `keyring`) |
 | `src/maplewood/main.py` | Wires it together |
 
 ## Setup (Windows)
@@ -24,16 +24,27 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
-Create a `.env` file in the project folder (git ignores it):
+The first run asks for the portal's login page address, your username and your password. The password is stored in **Windows Credential Manager** (encrypted with your Windows login), never in a file. The address and username go in `%APPDATA%\maplewood-dashboard\config.json`.
 
-```
-MAPLEWOOD_URL=...
-MAPLEWOOD_USER=...
-MAPLEWOOD_PASS=...
-```
+| Command | What it does |
+| --- | --- |
+| `python -m maplewood --setup` | Enter or change your login |
+| `python -m maplewood --forget` | Delete the saved login from this computer |
+| `python -m maplewood --import-env` | Move a login from an old `.env` file into Credential Manager |
+| `python -m maplewood --list-students` | Show the students on a parent account |
+| `python -m maplewood --student "Name"` | Read a specific student's marks |
+| `python -m maplewood --show-browser` | Watch the browser while it scrapes |
 
 Then run:
 
 ```powershell
 python -m maplewood
 ```
+
+## Tests
+
+```powershell
+python -m pytest
+```
+
+The browser tests run against a fake portal in `tests/fake_portal/` with the same frame layout as the real one and made-up data, so no login or real grades are needed.

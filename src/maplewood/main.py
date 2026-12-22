@@ -5,6 +5,9 @@
     python -m maplewood --no-dashboard   scrape and save only
     python -m maplewood --list-students  show the students on this account and stop
     python -m maplewood --student "Name" use that student (parent accounts with several children)
+    python -m maplewood --setup          enter or change your login (password goes to Credential Manager)
+    python -m maplewood --forget         delete the saved login from this computer
+    python -m maplewood --import-env     move the login from an old .env file into Credential Manager
 
 The flow is: credentials -> scraper (HTML) -> parser (objects) -> storage.
 Each arrow is a plain function call, so any step can be swapped or tested alone.
@@ -17,16 +20,27 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import parser, scraper, storage
-from .credentials import get_login
+from . import credentials, parser, scraper, storage
+from .credentials import CredentialsMissing, get_login
 from .models import Snapshot
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GRADES_JSON = PROJECT_ROOT / "grades.json"
 
 
+def _login_or_setup():
+    """The saved login, or (when run in a terminal) set one up now."""
+    try:
+        return get_login()
+    except CredentialsMissing as e:
+        if not sys.stdin.isatty():
+            sys.exit(f"{e} Run: python -m maplewood --setup")
+        print(f"{e}\n")
+        return credentials.setup_interactive()
+
+
 def refresh(show_browser: bool = False, student: str | None = None) -> Snapshot:
-    login = get_login()
+    login = _login_or_setup()
     pages = scraper.fetch_pages(
         login,
         class_names_from=lambda html: [c.name for c in parser.parse_class_list(html)],
@@ -46,7 +60,7 @@ def refresh(show_browser: bool = False, student: str | None = None) -> Snapshot:
 
 
 def list_students(show_browser: bool = False) -> list[str]:
-    return scraper.fetch_pages(get_login(), show_browser=show_browser, students_only=True).students
+    return scraper.fetch_pages(_login_or_setup(), show_browser=show_browser, students_only=True).students
 
 
 def main() -> None:
@@ -55,7 +69,30 @@ def main() -> None:
     args.add_argument("--show-browser", action="store_true", help="show the browser while scraping")
     args.add_argument("--student", help="which student to read, for parent accounts with several children")
     args.add_argument("--list-students", action="store_true", help="list the students on this account and stop")
+    args.add_argument("--setup", action="store_true", help="enter or change your login")
+    args.add_argument("--forget", action="store_true", help="delete the saved login from this computer")
+    args.add_argument("--import-env", nargs="?", const=str(PROJECT_ROOT / ".env"), metavar="PATH",
+                      help="move the login from an old .env file into the credential store")
     opts = args.parse_args()
+
+    try:
+        if opts.setup:
+            credentials.setup_interactive()
+            return
+        if opts.forget:
+            removed = credentials.forget_login()
+            print("Saved login deleted." if removed else "There was no saved login.")
+            return
+        if opts.import_env:
+            user = credentials.import_from_env(Path(opts.import_env))
+            print(f"Moved the login for '{user}' into {credentials.backend_name()}.")
+            print(f"Config: {credentials.config_path()}")
+            print("You can now delete the .env file.")
+            return
+    except (CredentialsMissing, ValueError) as e:
+        sys.exit(f"Login setup failed: {e}")
+    except KeyboardInterrupt:
+        sys.exit("\nCancelled.")
 
     if opts.list_students:
         try:
@@ -73,7 +110,7 @@ def main() -> None:
     try:
         snapshot = refresh(show_browser=opts.show_browser, student=opts.student)
     except scraper.LoginError as e:
-        sys.exit(f"Login failed: {e}\nCheck the username and password in your .env file.")
+        sys.exit(f"Login failed: {e}\nTo re-enter it, run: python -m maplewood --setup")
     except scraper.NetworkError as e:
         sys.exit(f"Network problem: {e}")
     except scraper.PortalTimeout as e:
