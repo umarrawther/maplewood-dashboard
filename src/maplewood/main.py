@@ -119,9 +119,27 @@ def main() -> None:
         sys.exit(f"Something went wrong reading the portal: {e}")
     elapsed = time.perf_counter() - start
 
-    storage.save_snapshot_json(snapshot, GRADES_JSON)
     rows = sum(len(c.assessments) for c in snapshot.courses)
-    print(f"Saved {rows} rows to {GRADES_JSON.name} in {elapsed:.1f} s")
+    print(f"Read {rows} rows in {elapsed:.1f} s")
+
+    conn = storage.open_db()
+    try:
+        first_time = storage.latest_snapshot(conn, snapshot.student) is None
+        changes, stored = storage.save_snapshot(conn, snapshot)
+        count = storage.snapshot_count(conn, snapshot.student)
+    finally:
+        conn.close()
+    if first_time:
+        print("First refresh saved. Future refreshes will show what's new.")
+    elif changes:
+        print(f"{len(changes)} change(s) since last refresh:")
+        for change in changes:
+            print(f"  {change}")
+    else:
+        print("No changes since last refresh.")
+    print(f"History: {count} snapshot(s) in {storage.default_db_path()}")
+
+    storage.save_snapshot_json(snapshot, GRADES_JSON)  # for the old dashboard.py
 
     if not opts.no_dashboard:
         # sys.executable is the Python running this script (the venv's), which

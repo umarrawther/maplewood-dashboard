@@ -11,7 +11,7 @@ Logs in to the Maplewood parent portal, reads every class's markbook, and shows 
 | `src/maplewood/scraper.py` | Logs in and collects the raw HTML of each page (browser only, no parsing) |
 | `src/maplewood/parser.py` | Turns that HTML into Python objects (no browser, so it can be tested on saved pages) |
 | `src/maplewood/models.py` | The shared data shapes: `Course`, `Assessment`, `Snapshot` |
-| `src/maplewood/storage.py` | Saves results (JSON for now, SQLite later) |
+| `src/maplewood/storage.py` | Grade history in SQLite (`%APPDATA%\maplewood-dashboard\grades.db`) and what changed since the last refresh |
 | `src/maplewood/credentials.py` | Saves and loads the login (password in Windows Credential Manager via `keyring`) |
 | `src/maplewood/main.py` | Wires it together |
 
