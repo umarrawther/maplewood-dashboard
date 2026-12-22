@@ -56,18 +56,45 @@ def config_path() -> Path:
 
 
 def load_config() -> dict | None:
-    try:
-        data = json.loads(config_path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
+    data = _read_config_file()
     if not data.get("url") or not data.get("username"):
         return None
     return data
 
 
-def _save_config(url: str, username: str) -> None:
+def _read_config_file() -> dict:
+    try:
+        return json.loads(config_path().read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _write_config_file(data: dict) -> None:
     config_dir().mkdir(parents=True, exist_ok=True)
-    config_path().write_text(json.dumps({"url": url, "username": username}, indent=2), encoding="utf-8")
+    config_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _save_config(url: str, username: str) -> None:
+    data = _read_config_file()  # keep other settings (refresh interval etc.)
+    data.update(url=url, username=username)
+    _write_config_file(data)
+
+
+# ---------- App settings (also in config.json, never secret) ----------
+
+DEFAULT_SETTINGS = {"refresh_minutes": 30, "notifications": True}
+
+
+def get_setting(name: str):
+    return _read_config_file().get(name, DEFAULT_SETTINGS[name])
+
+
+def set_setting(name: str, value) -> None:
+    if name not in DEFAULT_SETTINGS:
+        raise KeyError(name)
+    data = _read_config_file()
+    data[name] = value
+    _write_config_file(data)
 
 
 # ---------- Public functions ----------
@@ -105,7 +132,7 @@ def get_login() -> Login:
 
 
 def forget_login() -> bool:
-    """Delete the saved password and config. Returns True if anything was removed."""
+    """Delete the saved password, address and username (other settings stay). True if anything was removed."""
     removed = False
     config = load_config()
     if config:
@@ -114,8 +141,11 @@ def forget_login() -> bool:
             removed = True
         except PasswordDeleteError:
             pass
-    if config_path().exists():
-        config_path().unlink()
+    data = _read_config_file()
+    if "url" in data or "username" in data:
+        data.pop("url", None)
+        data.pop("username", None)
+        _write_config_file(data)
         removed = True
     return removed
 

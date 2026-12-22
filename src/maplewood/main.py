@@ -3,6 +3,7 @@
     python -m maplewood                  open the window and refresh in the background
     python -m maplewood --no-dashboard   refresh in the terminal only (no window)
     python -m maplewood --demo           open the window with made-up data (no login)
+    python -m maplewood --minimized      start in the system tray (for running at Windows login)
     python -m maplewood --show-browser   show the browser while scraping
     python -m maplewood --list-students  show the students on this account and stop
     python -m maplewood --student "Name" use that student (parent accounts with several children)
@@ -106,13 +107,15 @@ def _open_window(opts) -> int:
 
     # The worker thread gets the login when it starts, not when the window
     # opens, so a login fixed in the dialog is picked up on the next refresh.
-    return run_app(lambda: refresh(get_login(), opts.show_browser, opts.student), student=opts.student)
+    return run_app(lambda: refresh(get_login(), opts.show_browser, opts.student), student=opts.student,
+                   start_minimized=opts.minimized)
 
 
 def main() -> None:
     args = argparse.ArgumentParser(description="Maplewood grade dashboard")
     args.add_argument("--no-dashboard", action="store_true", help="refresh in the terminal only, no window")
     args.add_argument("--demo", action="store_true", help="open the window with made-up data (no login)")
+    args.add_argument("--minimized", action="store_true", help="start in the system tray")
     args.add_argument("--show-browser", action="store_true", help="show the browser while scraping")
     args.add_argument("--student", help="which student to read, for parent accounts with several children")
     args.add_argument("--list-students", action="store_true", help="list the students on this account and stop")

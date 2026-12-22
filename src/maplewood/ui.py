@@ -11,18 +11,23 @@ Design:
     to save to the database and redraw.
   - Rows that are new or changed since the previous refresh are highlighted,
     and the changes are listed at the top.
+  - Auto-refresh: a QTimer starts a refresh every N minutes (30 by default).
+    Automatic refreshes never pop up dialogs; a failure just shows in the
+    status line, because nobody wants an error box at 3 a.m.
+  - Tray icon: closing the window hides it to the system tray so it keeps
+    checking. A new mark shows a Windows notification. Quit from the tray menu.
 """
 
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtCore import QObject, QRectF, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox,
+    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import credentials, scraper, storage
@@ -43,6 +48,33 @@ def is_heading(a) -> bool:
     return not a.date.strip() and not a.out_of.strip()
 
 RefreshFn = Callable[[], Snapshot]
+MAX_NOTIFY_LINES = 3
+
+
+def make_icon() -> QIcon:
+    """The app icon, drawn in code so there's no image file to ship: a blue tile with an M."""
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor("#2563eb"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(QRectF(2, 2, 60, 60), 14, 14)
+    p.setPen(QColor("white"))
+    p.setFont(QFont("Segoe UI", 30, QFont.Weight.Bold))
+    p.drawText(QRectF(0, 0, 64, 62), Qt.AlignmentFlag.AlignCenter, "M")
+    p.end()
+    return QIcon(pix)
+
+
+def notification_text(changes) -> tuple[str, str]:
+    """Title and body for a new-marks notification."""
+    new = [c for c in changes if c.kind != "removed"]
+    title = "New mark posted" if len(new) == 1 else f"{len(new)} marks updated"
+    lines = [str(c) for c in new[:MAX_NOTIFY_LINES]]
+    if len(new) > MAX_NOTIFY_LINES:
+        lines.append(f"and {len(new) - MAX_NOTIFY_LINES} more")
+    return title, "\n".join(lines)
 
 
 def _when(dt: datetime | None) -> str:
@@ -127,9 +159,12 @@ class MainWindow(QMainWindow):
         self._thread: QThread | None = None
         self._worker: RefreshWorker | None = None
         self._retry_when_done = False
+        self._refresh_is_auto = False
+        self._quitting = False
         self.last_changes: list[storage.Change] = []
 
         self.setWindowTitle("Maplewood Grade Dashboard")
+        self.setWindowIcon(make_icon())
         self.resize(1000, 680)
 
         self.title = QLabel("Maplewood Grade Dashboard")
@@ -150,6 +185,31 @@ class MainWindow(QMainWindow):
         top.addWidget(self.login_button)
         top.addWidget(self.refresh_button)
 
+        # Auto-refresh settings, saved in config.json so they stick.
+        self.auto_minutes = QSpinBox()
+        self.auto_minutes.setRange(0, 24 * 60)
+        self.auto_minutes.setSuffix(" min")
+        self.auto_minutes.setSpecialValueText("off")  # shown when the value is 0
+        self.auto_minutes.setValue(int(credentials.get_setting("refresh_minutes")))
+        self.auto_minutes.valueChanged.connect(self._auto_minutes_changed)
+        self.notify_box = QCheckBox("Notify me about new marks")
+        self.notify_box.setChecked(bool(credentials.get_setting("notifications")))
+        self.notify_box.toggled.connect(lambda on: credentials.set_setting("notifications", on))
+        self.next_label = QLabel()
+        self.next_label.setStyleSheet("color: palette(placeholder-text);")
+        settings_row = QHBoxLayout()
+        settings_row.addWidget(QLabel("Auto-refresh every"))
+        settings_row.addWidget(self.auto_minutes)
+        settings_row.addWidget(self.next_label)
+        settings_row.addStretch(1)
+        settings_row.addWidget(self.notify_box)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(lambda: self.start_refresh(auto=True))
+        self._apply_timer()
+
+        self.tray = self._make_tray() if QSystemTrayIcon.isSystemTrayAvailable() else None
+
         self.changes_label = QLabel("Changes since the previous refresh")
         self.changes_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         self.changes = QListWidget()
@@ -159,6 +219,7 @@ class MainWindow(QMainWindow):
 
         layout = QVBoxLayout()
         layout.addLayout(top)
+        layout.addLayout(settings_row)
         layout.addWidget(self.changes_label)
         layout.addWidget(self.changes)
         layout.addWidget(self.tabs, 1)
@@ -235,20 +296,88 @@ class MainWindow(QMainWindow):
                 table.setItem(row, col, cell)
         return table
 
+    # ----- Auto-refresh and tray -----
+
+    def _apply_timer(self) -> None:
+        minutes = self.auto_minutes.value()
+        if minutes > 0:
+            self.timer.start(minutes * 60_000)
+            self.next_label.setText("(keeps checking while the app is open or in the tray)")
+        else:
+            self.timer.stop()
+            self.next_label.setText("")
+
+    def _auto_minutes_changed(self, minutes: int) -> None:
+        credentials.set_setting("refresh_minutes", minutes)
+        self._apply_timer()
+
+    def _make_tray(self) -> QSystemTrayIcon:
+        tray = QSystemTrayIcon(make_icon(), self)
+        tray.setToolTip("Maplewood Grade Dashboard")
+        menu = QMenu(self)
+        for text, slot in (("Open", self.show_window), ("Refresh now", self.start_refresh), ("Quit", self.quit_app)):
+            action = QAction(text, menu)
+            action.triggered.connect(slot)
+            menu.addAction(action)
+        tray.setContextMenu(menu)
+        tray.activated.connect(
+            lambda reason: self.show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+        tray.messageClicked.connect(self.show_window)
+        tray.show()
+        return tray
+
+    def show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        if self.tray:
+            self.tray.hide()
+        self.close()
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:
+        # Closing the window hides it to the tray instead of quitting, so
+        # auto-refresh keeps running. "Quit" in the tray menu really exits.
+        if self.tray and self.tray.isVisible() and not self._quitting:
+            event.ignore()
+            self.hide()
+            if not getattr(self, "_told_about_tray", False):
+                self.tray.showMessage("Still checking", "Maplewood is running in the tray. Right-click the icon to quit.")
+                self._told_about_tray = True
+            return
+        if self._thread is not None:  # let a running refresh finish before Qt tears down
+            self._thread.quit()
+            self._thread.wait(15_000)
+        event.accept()
+
+    def notify(self, changes) -> None:
+        if not changes or not self.notify_box.isChecked() or not self.tray:
+            return
+        title, body = notification_text(changes)
+        if body:
+            self.tray.showMessage(title, body, make_icon(), 15_000)
+
     # ----- Refreshing -----
 
     def is_refreshing(self) -> bool:
         return self._thread is not None
 
-    def start_refresh(self) -> None:
+    def start_refresh(self, auto: bool = False) -> None:
         if self.is_refreshing():
             return
         if self.needs_login:
             try:
                 credentials.get_login()
             except CredentialsMissing:
+                if auto:  # never pop a dialog from the timer
+                    self._set_status("auto-refresh skipped: no login saved")
+                    return
                 if not self.edit_login("Enter your Maplewood login to start."):
                     return
+        self._refresh_is_auto = auto
 
         self.refresh_button.setEnabled(False)
         self.refresh_button.setText("Refreshing…")
@@ -287,10 +416,17 @@ class MainWindow(QMainWindow):
             self.student = snapshot.student
         self.reload()
         self._set_status(f"{len(changes)} change(s)" if changes else "no changes")
-        self.last_changes = changes  # step 7 uses this for notifications
+        self.last_changes = changes
+        self.notify(changes)
+        if self.tray:
+            self.tray.setToolTip(f"Maplewood Grade Dashboard\nLast checked {_when(datetime.now())}")
 
     def _on_failed(self, message: str, login_problem: bool) -> None:
         self._set_status("refresh failed")
+        if self._refresh_is_auto:
+            # No pop-ups from automatic refreshes: show it quietly and try again next time.
+            self._set_status(f"auto-refresh failed: {message.splitlines()[0]}")
+            return
         if login_problem and self.needs_login:
             if self.edit_login(message):
                 self._retry_when_done = True
@@ -302,10 +438,15 @@ class MainWindow(QMainWindow):
 
 
 def run_app(refresh_fn: RefreshFn, db_path: Path | None = None, student: str | None = None,
-            refresh_on_start: bool = True, needs_login: bool = True) -> int:
+            refresh_on_start: bool = True, needs_login: bool = True, start_minimized: bool = False) -> int:
     app = QApplication.instance() or QApplication([])
+    app.setApplicationName("Maplewood Grade Dashboard")
+    app.setWindowIcon(make_icon())
     window = MainWindow(refresh_fn, db_path, student, needs_login)
-    window.show()
+    if window.tray:
+        app.setQuitOnLastWindowClosed(False)  # hidden window + tray icon = still running
+    if not (start_minimized and window.tray):
+        window.show()
     if refresh_on_start:
-        window.start_refresh()
+        window.start_refresh(auto=start_minimized)
     return app.exec()

@@ -120,3 +120,107 @@ def test_highlighted_rows_use_dark_text(qtbot, demo_db):
     window = make_window(qtbot, demo_db)
     biology = window.tabs.widget(1)
     assert biology.item(biology.rowCount() - 1, 0).foreground().color() == HIGHLIGHT_TEXT
+
+
+# ---------- Step 7: auto-refresh, tray, notifications ----------
+
+from maplewood import credentials  # noqa: E402
+from maplewood.ui import notification_text  # noqa: E402
+
+
+class FakeTray:
+    """Stands in for the system tray (there isn't one on a test machine)."""
+    def __init__(self):
+        self.messages = []
+    def isVisible(self):
+        return True
+    def showMessage(self, title, body, *args):
+        self.messages.append((title, body))
+    def setToolTip(self, text):
+        pass
+    def hide(self):
+        pass
+
+
+def test_auto_refresh_interval_comes_from_settings(qtbot, demo_db):
+    credentials.set_setting("refresh_minutes", 15)
+    window = make_window(qtbot, demo_db)
+    assert window.timer.isActive() and window.timer.interval() == 15 * 60_000
+
+
+def test_changing_interval_saves_it_and_zero_turns_it_off(qtbot, demo_db):
+    window = make_window(qtbot, demo_db)
+    window.auto_minutes.setValue(45)
+    assert credentials.get_setting("refresh_minutes") == 45 and window.timer.interval() == 45 * 60_000
+    window.auto_minutes.setValue(0)
+    assert not window.timer.isActive() and window.auto_minutes.text() == "off"
+
+
+def test_timer_tick_starts_an_automatic_refresh(qtbot, demo_db):
+    window = make_window(qtbot, demo_db, demo.make_demo_refresh(demo_db))
+    window.timer.timeout.emit()
+    assert window.is_refreshing() and window._refresh_is_auto
+    qtbot.waitUntil(lambda: not window.is_refreshing(), timeout=10_000)
+
+
+def test_automatic_refresh_failure_never_pops_up(qtbot, demo_db, monkeypatch):
+    shown = []
+    monkeypatch.setattr("maplewood.ui.QMessageBox.warning", lambda *a: shown.append(a))
+
+    def broken():
+        raise scraper.NetworkError("Couldn't reach Maplewood.")
+
+    window = make_window(qtbot, demo_db, broken)
+    window.start_refresh(auto=True)
+    qtbot.waitUntil(lambda: not window.is_refreshing(), timeout=5_000)
+    assert shown == []
+    assert "auto-refresh failed: Couldn't reach Maplewood." in window.status.text()
+
+
+def test_automatic_refresh_without_login_skips_quietly(qtbot, demo_db, monkeypatch):
+    opened = []
+    monkeypatch.setattr("maplewood.ui.LoginDialog.exec", lambda self: opened.append(1) or 0)
+    window = MainWindow(lambda: None, db_path=demo_db, student=demo.STUDENT, needs_login=True)
+    qtbot.addWidget(window)
+    window.start_refresh(auto=True)
+    assert opened == [] and not window.is_refreshing()
+    assert "no login saved" in window.status.text()
+
+
+def test_new_mark_sends_a_notification(qtbot, demo_db):
+    window = make_window(qtbot, demo_db, demo.make_demo_refresh(demo_db))
+    window.tray = FakeTray()
+    window.start_refresh(auto=True)
+    qtbot.waitUntil(lambda: not window.is_refreshing(), timeout=10_000)
+    assert len(window.tray.messages) == 1
+    title, body = window.tray.messages[0]
+    assert title == "New mark posted" and body.startswith("New mark in ")
+
+
+def test_notifications_can_be_turned_off(qtbot, demo_db):
+    window = make_window(qtbot, demo_db, demo.make_demo_refresh(demo_db))
+    window.tray = FakeTray()
+    window.notify_box.setChecked(False)
+    assert credentials.get_setting("notifications") is False
+    window.start_refresh()
+    qtbot.waitUntil(lambda: not window.is_refreshing(), timeout=10_000)
+    assert window.tray.messages == []
+
+
+def test_notification_text_summarises_many_changes():
+    changes = [storage.Change("new", "Math", f"Quiz {i}", new_mark="9") for i in range(5)]
+    title, body = notification_text(changes)
+    assert title == "5 marks updated"
+    assert body.splitlines() == ["New mark in Math: Quiz 0: 9", "New mark in Math: Quiz 1: 9",
+                                 "New mark in Math: Quiz 2: 9", "and 2 more"]
+
+
+def test_closing_hides_to_tray_and_quit_really_quits(qtbot, demo_db):
+    window = make_window(qtbot, demo_db)
+    window.tray = FakeTray()
+    window.show()
+    window.close()
+    assert window.isHidden() and window._told_about_tray  # still running in the tray
+    assert window.tray.messages[0][0] == "Still checking"
+    window._quitting = True
+    assert window.close()

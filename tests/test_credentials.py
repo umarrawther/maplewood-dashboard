@@ -94,7 +94,7 @@ def test_forget_removes_password_and_config(fake_store):
     credentials.save_login(URL, "parent1", "s3cret!")
     assert credentials.forget_login() is True
     assert fake_store.store == {}
-    assert not credentials.config_path().exists()
+    assert credentials.load_config() is None
     assert credentials.forget_login() is False
 
 
@@ -110,3 +110,17 @@ def test_import_from_incomplete_env_says_what_is_missing(tmp_path):
     env.write_text(f"MAPLEWOOD_URL={URL}\n")
     with pytest.raises(CredentialsMissing, match="MAPLEWOOD_USER, MAPLEWOOD_PASS"):
         credentials.import_from_env(env)
+
+
+def test_settings_have_defaults_and_survive_login_changes():
+    assert credentials.get_setting("refresh_minutes") == 30
+    credentials.set_setting("refresh_minutes", 15)
+    credentials.save_login(URL, "parent1", "pw")
+    assert credentials.get_setting("refresh_minutes") == 15
+    credentials.forget_login()
+    assert credentials.get_setting("refresh_minutes") == 15  # forgetting the login keeps settings
+
+
+def test_unknown_setting_is_rejected():
+    with pytest.raises(KeyError):
+        credentials.set_setting("nonsense", 1)
