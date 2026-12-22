@@ -183,6 +183,14 @@ def load_history(conn: sqlite3.Connection, student: str | None = None) -> Histor
     return History(latest, previous, last_checked, snapshot_count(conn, student))
 
 
+def all_snapshots(conn: sqlite3.Connection, student: str | None = None) -> list[Snapshot]:
+    """Every saved snapshot for this student, oldest first (for trend charts)."""
+    rows = conn.execute(
+        "SELECT id, taken_at FROM snapshots WHERE student = ? ORDER BY taken_at, id", (student or "",)
+    ).fetchall()
+    return [_load_snapshot(conn, sid, taken, student) for sid, taken in rows]
+
+
 def students_with_history(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute("SELECT DISTINCT student FROM snapshots ORDER BY student")]
 

@@ -16,6 +16,9 @@ Design:
     status line, because nobody wants an error box at 3 a.m.
   - Tray icon: closing the window hides it to the system tray so it keeps
     checking. A new mark shows a Windows notification. Quit from the tray menu.
+  - Each class tab has its markbook table, a chart of the course mark over
+    every saved refresh (pyqtgraph), and a "what do I need on the final"
+    calculator.
 """
 
 from datetime import datetime
@@ -25,12 +28,14 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QRectF, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox,
-    QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSpinBox, QSplitter, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget,
+    QVBoxLayout, QWidget,
 )
+import pyqtgraph as pg
 
-from . import credentials, scraper, storage
+from . import credentials, grades, scraper, storage
 from .credentials import CredentialsMissing
 from .models import Snapshot
 
@@ -39,13 +44,12 @@ ROW_COLORS = {"new": QColor("#d9f2e3"), "changed": QColor("#fff1c2")}
 HIGHLIGHT_TEXT = QColor("#1a1a1a")  # dark text on the light highlight, in light and dark mode
 
 
-def is_heading(a) -> bool:
-    """Summary rows (a term or category total) have no date and no "out of".
-
-    The old dashboard bolded anything starting with "Term" or "Unit", which
-    also caught real assessments like "Unit 1 Test".
-    """
-    return not a.date.strip() and not a.out_of.strip()
+# Summary rows (term or category totals) have no date and no "out of". The old
+# dashboard bolded anything starting with "Term" or "Unit", which also caught
+# real assessments like "Unit 1 Test".
+is_heading = grades.is_summary
+DEFAULT_FINAL_WEIGHT = 30   # Ontario: term work 70%, final evaluation 30%
+DEFAULT_TARGET = 85
 
 RefreshFn = Callable[[], Snapshot]
 MAX_NOTIFY_LINES = 3
@@ -146,6 +150,112 @@ class LoginDialog(QDialog):
         self.accept()
 
 
+# ---------- One class: table, trend chart, final calculator ----------
+
+class CourseTab(QWidget):
+    def __init__(self, course, status: dict, points: list):
+        super().__init__()
+        self.course = course
+        self.table = _course_table(course, status)
+        self.average = grades.course_average(course)
+
+        # Trend chart: the course mark at every saved refresh.
+        self.chart = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
+        self.chart.setBackground(None)  # follow the window's light/dark theme
+        self.chart.setLabel("left", "Course mark (%)")
+        self.chart.showGrid(x=True, y=True, alpha=0.25)
+        self.chart.setMouseEnabled(x=False, y=False)
+        self.chart.setMinimumHeight(170)
+        self.points = points
+        if points:
+            xs = [t.timestamp() for t, _ in points]
+            ys = [v for _, v in points]
+            self.chart.plot(xs, ys, pen=pg.mkPen("#2563eb", width=2), symbol="o",
+                            symbolBrush="#2563eb", symbolSize=7)
+            low, high = min(ys), max(ys)
+            self.chart.setYRange(max(0, low - 5), min(100, high + 5))
+            self.chart.setTitle(f"{len(points)} saved refresh{'es' if len(points) != 1 else ''}")
+        else:
+            self.chart.setTitle("No numeric marks yet")
+
+        # Calculator: what do I need on the final?
+        self.current = QDoubleSpinBox()
+        self.current.setRange(0, 100)
+        self.current.setDecimals(1)
+        self.current.setSuffix(" %")
+        self.current.setValue(self.average if self.average is not None else 0)
+        self.weight = QSpinBox()
+        self.weight.setRange(1, 100)
+        self.weight.setSuffix(" %")
+        self.weight.setValue(DEFAULT_FINAL_WEIGHT)
+        self.target = QSpinBox()
+        self.target.setRange(1, 100)
+        self.target.setSuffix(" %")
+        self.target.setValue(DEFAULT_TARGET)
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        self.result.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        for box in (self.current, self.weight, self.target):
+            box.valueChanged.connect(self.update_result)
+
+        calc_form = QFormLayout()
+        calc_form.addRow("Current mark", self.current)
+        calc_form.addRow("Final is worth", self.weight)
+        calc_form.addRow("I want to finish with", self.target)
+        calc_form.addRow(self.result)
+        calc = QGroupBox("What do I need on the final?")
+        calc.setLayout(calc_form)
+        calc.setMaximumWidth(330)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.chart, 1)
+        bottom.addWidget(calc)
+        bottom_widget = QWidget()
+        bottom_widget.setLayout(bottom)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.table)
+        split.addWidget(bottom_widget)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(split)
+        self.setLayout(layout)
+        self.update_result()
+
+    def update_result(self) -> None:
+        r = grades.needed_on_final(self.current.value(), self.weight.value(), self.target.value())
+        self.result.setText(r.message(self.target.value()))
+        color = "#16a34a" if r.already_safe or (r.reachable and r.needed <= 80) else (
+            "#d97706" if r.reachable else "#dc2626")
+        self.result.setStyleSheet(f"color: {color};")
+
+
+def _course_table(course, status: dict) -> QTableWidget:
+    table = QTableWidget(len(course.assessments), len(COLUMNS))
+    table.setHorizontalHeaderLabels(COLUMNS)
+    table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    table.verticalHeader().setVisible(False)
+    table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    table.setAlternatingRowColors(True)
+    bold = QFont()
+    bold.setBold(True)
+    for row, a in enumerate(course.assessments):
+        kind = status.get((course.name, row))
+        heading = is_heading(a)
+        for col, value in enumerate([a.item, a.mark, a.date, a.weight, a.out_of]):
+            cell = QTableWidgetItem(value)
+            if kind:
+                cell.setBackground(ROW_COLORS[kind])
+                cell.setForeground(HIGHLIGHT_TEXT)
+                cell.setToolTip("New since the previous refresh" if kind == "new" else "Changed since the previous refresh")
+            if heading:
+                cell.setFont(bold)
+            table.setItem(row, col, cell)
+    return table
+
+
 # ---------- Main window ----------
 
 class MainWindow(QMainWindow):
@@ -236,6 +346,7 @@ class MainWindow(QMainWindow):
         conn = storage.open_db(self.db_path)
         try:
             history = storage.load_history(conn, self.student)
+            all_snaps = storage.all_snapshots(conn, self.student)
         finally:
             conn.close()
         self.history = history
@@ -259,10 +370,10 @@ class MainWindow(QMainWindow):
         current = self.tabs.currentIndex()
         self.tabs.clear()
         for course in (history.latest.courses if history.latest else []):
-            table = self._course_table(course, status)
+            tab = CourseTab(course, status, grades.trend(all_snaps, course.name))
             n_new = sum(1 for (c, _), _k in status.items() if c == course.name)
             label = course.name.split(" - ", 1)[-1]
-            self.tabs.addTab(table, f"{label} ({n_new} new)" if n_new else label)
+            self.tabs.addTab(tab, f"{label} ({n_new} updated)" if n_new else label)
             self.tabs.setTabToolTip(self.tabs.count() - 1, course.name)
         if 0 <= current < self.tabs.count():
             self.tabs.setCurrentIndex(current)
@@ -272,29 +383,6 @@ class MainWindow(QMainWindow):
         text = (f"Last change: {_when(h.latest.taken_at)} · Last checked: {_when(h.last_checked)}"
                 f" · {h.count} saved refresh{'es' if h.count != 1 else ''}") if h.latest else "Nothing saved yet"
         self.status.setText(f"{text}{' · ' + extra if extra else ''}")
-
-    def _course_table(self, course, status: dict) -> QTableWidget:
-        table = QTableWidget(len(course.assessments), len(COLUMNS))
-        table.setHorizontalHeaderLabels(COLUMNS)
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        table.verticalHeader().setVisible(False)
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.setAlternatingRowColors(True)
-        bold = QFont()
-        bold.setBold(True)
-        for row, a in enumerate(course.assessments):
-            kind = status.get((course.name, row))
-            heading = is_heading(a)
-            for col, value in enumerate([a.item, a.mark, a.date, a.weight, a.out_of]):
-                cell = QTableWidgetItem(value)
-                if kind:
-                    cell.setBackground(ROW_COLORS[kind])
-                    cell.setForeground(HIGHLIGHT_TEXT)
-                    cell.setToolTip("New since the previous refresh" if kind == "new" else "Changed since the previous refresh")
-                if heading:
-                    cell.setFont(bold)
-                table.setItem(row, col, cell)
-        return table
 
     # ----- Auto-refresh and tray -----
 

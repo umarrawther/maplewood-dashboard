@@ -12,6 +12,7 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "python-dotenv>=1.0",  # only for --import-env (moving an old .env login)
     "keyring>=24",
+    "pyqtgraph>=0.13",
     "PyQt6>=6.5",
 ]
 

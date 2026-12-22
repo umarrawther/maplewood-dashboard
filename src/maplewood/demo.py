@@ -18,6 +18,10 @@ from . import storage
 from .models import Assessment, Course, Snapshot
 
 STUDENT = "Alex Example"
+HISTORY_LENGTH = 6  # saved refreshes in the demo database
+# Term marks over the demo's six refreshes, so the trend charts have a shape.
+TERM_MARKS = {"Functions": [78, 80, 79, 82, 84, 86], "Biology": [85, 86, 88, 87, 88, 90],
+              "English": [74, 76, 75, 78, 79, 81]}
 
 
 def _course(name, rows):
@@ -46,16 +50,25 @@ def _base_courses():
     ]
 
 
+def _with_term_marks(courses, i):
+    for course in courses:
+        short = course.name.split(" - ", 1)[-1]
+        course.assessments[0] = Assessment("Term 1", f"{TERM_MARKS[short][i]}%", "", "70", "")
+    return courses
+
+
 def make_demo_db() -> Path:
-    """A temp database with two refreshes, so the window shows some highlighted changes."""
+    """A temp database with six weekly refreshes, the last one adding a new mark and a changed one."""
     path = Path(tempfile.mkdtemp(prefix="maplewood-demo-")) / "grades.db"
     conn = storage.open_db(path)
-    t0 = datetime.now() - timedelta(days=2)
-    storage.save_snapshot(conn, Snapshot(t0, _base_courses(), STUDENT))
-    later = _base_courses()
-    later[1].assessments.append(Assessment("Lab 2: Enzymes", "17", "Dec 15", "5", "20"))
-    later[2].assessments[2] = Assessment("Essay Outline", "16", "Nov 2", "3", "20")
-    storage.save_snapshot(conn, Snapshot(t0 + timedelta(days=1), later, STUDENT))
+    t0 = datetime.now() - timedelta(weeks=HISTORY_LENGTH)
+    for i in range(HISTORY_LENGTH - 1):
+        storage.save_snapshot(conn, Snapshot(t0 + timedelta(weeks=i), _with_term_marks(_base_courses(), i), STUDENT))
+    last = _with_term_marks(_base_courses(), HISTORY_LENGTH - 1)
+    # The last refresh also adds a Biology lab mark and marks the English essay.
+    last[1].assessments.append(Assessment("Lab 2: Enzymes", "17", "Dec 15", "5", "20"))
+    last[2].assessments[2] = Assessment("Essay Outline", "16", "Nov 2", "3", "20")
+    storage.save_snapshot(conn, Snapshot(t0 + timedelta(weeks=HISTORY_LENGTH - 1), last, STUDENT))
     conn.close()
     return path
 

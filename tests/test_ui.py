@@ -32,9 +32,11 @@ def tab_labels(window):
 
 def test_opens_with_saved_history(qtbot, demo_db):
     window = make_window(qtbot, demo_db)
-    assert tab_labels(window) == ["Functions", "Biology (1 new)", "English (1 new)"]
+    # Each class's term mark moved in the last refresh; Biology also got a new lab
+    # and English a newly marked essay.
+    assert tab_labels(window) == ["Functions (1 updated)", "Biology (2 updated)", "English (2 updated)"]
     assert "Alex Example" in window.title.text()
-    assert "2 saved refreshes" in window.status.text()
+    assert f"{demo.HISTORY_LENGTH} saved refreshes" in window.status.text()
 
 
 def test_lists_changes_since_previous_refresh(qtbot, demo_db):
@@ -46,12 +48,12 @@ def test_lists_changes_since_previous_refresh(qtbot, demo_db):
 
 def test_new_and_changed_rows_are_highlighted(qtbot, demo_db):
     window = make_window(qtbot, demo_db)
-    biology = window.tabs.widget(1)
+    biology = window.tabs.widget(1).table
     new_row = biology.rowCount() - 1
     assert biology.item(new_row, 0).text() == "Lab 2: Enzymes"
     assert biology.item(new_row, 0).background().color() == ROW_COLORS["new"]
     assert biology.item(0, 0).background().color() != ROW_COLORS["new"]
-    english = window.tabs.widget(2)
+    english = window.tabs.widget(2).table
     assert english.item(2, 1).background().color() == ROW_COLORS["changed"]
 
 
@@ -70,7 +72,7 @@ def test_refresh_runs_in_background_and_saves(qtbot, demo_db):
     assert window.refresh_button.isEnabled()
     assert len(window.last_changes) == 1 and window.last_changes[0].kind == "new"
     conn = storage.open_db(demo_db)
-    assert storage.snapshot_count(conn, demo.STUDENT) == 3
+    assert storage.snapshot_count(conn, demo.STUDENT) == demo.HISTORY_LENGTH + 1
     conn.close()
 
 
@@ -109,7 +111,7 @@ def test_first_refresh_into_empty_database(qtbot, tmp_path):
 
 def test_only_summary_rows_are_bold(qtbot, demo_db):
     window = make_window(qtbot, demo_db)
-    functions = window.tabs.widget(0)
+    functions = window.tabs.widget(0).table
     bold = {functions.item(r, 0).text(): functions.item(r, 0).font().bold() for r in range(functions.rowCount())}
     assert bold["Term 1"] is True
     assert bold["Unit 1 Test"] is False  # a real test, not a heading (old dashboard got this wrong)
@@ -118,7 +120,7 @@ def test_only_summary_rows_are_bold(qtbot, demo_db):
 def test_highlighted_rows_use_dark_text(qtbot, demo_db):
     from maplewood.ui import HIGHLIGHT_TEXT
     window = make_window(qtbot, demo_db)
-    biology = window.tabs.widget(1)
+    biology = window.tabs.widget(1).table
     assert biology.item(biology.rowCount() - 1, 0).foreground().color() == HIGHLIGHT_TEXT
 
 
@@ -224,3 +226,26 @@ def test_closing_hides_to_tray_and_quit_really_quits(qtbot, demo_db):
     assert window.tray.messages[0][0] == "Still checking"
     window._quitting = True
     assert window.close()
+
+
+# ---------- Step 8: trend chart and final calculator ----------
+
+def test_each_tab_has_a_trend_chart_from_history(qtbot, demo_db):
+    window = make_window(qtbot, demo_db)
+    functions = window.tabs.widget(0)
+    assert len(functions.points) == demo.HISTORY_LENGTH
+    marks = [v for _, v in functions.points]
+    assert marks[0] != marks[-1]  # the demo mark moves over time
+    assert functions.chart.plotItem.listDataItems()  # something was drawn
+
+
+def test_calculator_starts_from_the_course_mark(qtbot, demo_db):
+    window = make_window(qtbot, demo_db)
+    tab = window.tabs.widget(0)
+    assert tab.current.value() == pytest.approx(tab.average, abs=0.05)
+    tab.current.setValue(84)
+    tab.weight.setValue(30)
+    tab.target.setValue(80)
+    assert tab.result.text() == "You need 70.7% on the final to finish with 80%."
+    tab.target.setValue(95)
+    assert "isn't reachable" in tab.result.text()
