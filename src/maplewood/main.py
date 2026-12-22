@@ -1,7 +1,8 @@
 """Entry point: wires the parts together.
 
-    python -m maplewood                 scrape, save grades.json, open the dashboard
-    python -m maplewood --no-dashboard  scrape and save only
+    python -m maplewood                  scrape (hidden browser), save, open the dashboard
+    python -m maplewood --show-browser   same, but you can watch the browser
+    python -m maplewood --no-dashboard   scrape and save only
 
 The flow is: credentials -> scraper (HTML) -> parser (objects) -> storage.
 Each arrow is a plain function call, so any step can be swapped or tested alone.
@@ -10,6 +11,7 @@ Each arrow is a plain function call, so any step can be swapped or tested alone.
 import argparse
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,11 +23,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GRADES_JSON = PROJECT_ROOT / "grades.json"
 
 
-def refresh() -> Snapshot:
+def refresh(show_browser: bool = False) -> Snapshot:
     login = get_login()
     pages = scraper.fetch_pages(
         login,
         class_names_from=lambda html: [c.name for c in parser.parse_class_list(html)],
+        show_browser=show_browser,
     )
 
     courses = parser.parse_class_list(pages.class_list)
@@ -40,16 +43,30 @@ def refresh() -> Snapshot:
 def main() -> None:
     args = argparse.ArgumentParser(description="Maplewood grade dashboard")
     args.add_argument("--no-dashboard", action="store_true", help="don't open the window after scraping")
+    args.add_argument("--show-browser", action="store_true", help="show the browser while scraping")
     opts = args.parse_args()
 
-    snapshot = refresh()
+    print("Refreshing grades from Maplewood...")
+    start = time.perf_counter()
+    try:
+        snapshot = refresh(show_browser=opts.show_browser)
+    except scraper.LoginError as e:
+        sys.exit(f"Login failed: {e}\nCheck the username and password in your .env file.")
+    except scraper.NetworkError as e:
+        sys.exit(f"Network problem: {e}")
+    except scraper.PortalTimeout as e:
+        sys.exit(f"Maplewood was too slow or changed its layout:\n{e}")
+    except scraper.ScrapeError as e:
+        sys.exit(f"Something went wrong reading the portal: {e}")
+    elapsed = time.perf_counter() - start
+
     storage.save_snapshot_json(snapshot, GRADES_JSON)
-    print(f"Saved to {GRADES_JSON.name}")
+    rows = sum(len(c.assessments) for c in snapshot.courses)
+    print(f"Saved {rows} rows to {GRADES_JSON.name} in {elapsed:.1f} s")
 
     if not opts.no_dashboard:
         # sys.executable is the Python running this script (the venv's), which
-        # works on Windows. The old os.system("python3 ...") didn't: Windows
-        # usually has no "python3" command.
+        # works on Windows. The old os.system("python3 ...") didn't.
         subprocess.run([sys.executable, "dashboard.py"], cwd=PROJECT_ROOT)
 
 
