@@ -10,3 +10,7 @@ index.html
 *.sqlite3
 *.egg-info/
 .pytest_cache/
+build/
+dist/
+*.spec
+build_log.txt

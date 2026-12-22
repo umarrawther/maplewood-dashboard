@@ -20,6 +20,7 @@ hearing about changes in the browser (like a new frame). Its own
 page.wait_for_timeout() pauses while still listening, so that's what we use.
 """
 
+import os
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -234,10 +235,30 @@ def _open_markbook(page: Page, class_name: str) -> str:
     return _wait_until(page, markbook_loaded, MARKBOOK_TIMEOUT_S, f"the {class_name} markbook")
 
 
+# Which browser to drive, in order. Playwright's own Chromium comes first (it's
+# what the tests use). Classmates running the .exe won't have it, but every
+# Windows 10/11 PC has Microsoft Edge, which is Chromium too, so Playwright can
+# drive it with channel="msedge". Then Google Chrome if it's installed.
+# MAPLEWOOD_BROWSER=msedge (or chrome / chromium) forces one, for testing.
+BROWSER_CHANNELS = [None, "msedge", "chrome"]
+
+
+def _launch_browser(p, headless: bool):
+    forced = os.environ.get("MAPLEWOOD_BROWSER")
+    channels = [None if forced == "chromium" else forced] if forced else BROWSER_CHANNELS
+    errors = []
+    for channel in channels:
+        try:
+            return p.chromium.launch(headless=headless, channel=channel)
+        except PlaywrightError as e:
+            errors.append(f"{channel or 'chromium'}: {str(e).splitlines()[0]}")
+    raise ScrapeError("Couldn't start a browser. Install Microsoft Edge or Google Chrome.\n" + "\n".join(errors))
+
+
 def _fetch_once(login: Login, class_names_from, show_browser: bool,
                 student: str | None = None, students_only: bool = False) -> RawPages:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not show_browser)
+        browser = _launch_browser(p, headless=not show_browser)
         try:
             page = browser.new_page()
             try:
