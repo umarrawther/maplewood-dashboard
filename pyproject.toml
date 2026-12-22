@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maplewood-dashboard"
+version = "0.2.0"
+description = "Scrapes your Maplewood marks and shows them in a desktop dashboard"
+requires-python = ">=3.10"
+dependencies = [
+    "playwright>=1.40",
+    "beautifulsoup4>=4.12",
+    "python-dotenv>=1.0",
+    "PyQt6>=6.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+maplewood = "maplewood.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,3 @@
+# Installs this project (and its dependencies from pyproject.toml) in editable mode,
+# plus the test tools. Run: pip install -r requirements.txt
+-e .[dev]
