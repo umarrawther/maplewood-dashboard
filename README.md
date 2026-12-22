@@ -13,7 +13,9 @@ Logs in to the Maplewood parent portal, reads every class's markbook, and shows 
 | `src/maplewood/models.py` | The shared data shapes: `Course`, `Assessment`, `Snapshot` |
 | `src/maplewood/storage.py` | Grade history in SQLite (`%APPDATA%\maplewood-dashboard\grades.db`) and what changed since the last refresh |
 | `src/maplewood/credentials.py` | Saves and loads the login (password in Windows Credential Manager via `keyring`) |
-| `src/maplewood/main.py` | Wires it together |
+| `src/maplewood/ui.py` | The PyQt6 window: a tab per class, new marks highlighted, refresh on a background thread |
+| `src/maplewood/demo.py` | `--demo` mode with made-up data (for screenshots and trying it without an account) |
+| `src/maplewood/main.py` | Wires it together and handles the command-line options |
 
 ## Setup (Windows)
 
@@ -28,6 +30,9 @@ The first run asks for the portal's login page address, your username and your p
 
 | Command | What it does |
 | --- | --- |
+| `python -m maplewood` | Open the window and refresh in the background |
+| `python -m maplewood --no-dashboard` | Refresh in the terminal only |
+| `python -m maplewood --demo` | Try the window with made-up data, no login needed |
 | `python -m maplewood --setup` | Enter or change your login |
 | `python -m maplewood --forget` | Delete the saved login from this computer |
 | `python -m maplewood --import-env` | Move a login from an old `.env` file into Credential Manager |

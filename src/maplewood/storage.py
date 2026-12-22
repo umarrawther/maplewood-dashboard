@@ -1,4 +1,4 @@
-"""Saving refresh results: an SQLite database of every change, plus grades.json.
+"""Saving refresh results: an SQLite database of every change.
 
 Why SQLite: it's a whole database in one file, built into Python (no server,
 nothing to install), and it can answer questions like "what was my Biology
@@ -18,11 +18,9 @@ A refresh that finds nothing new doesn't add a snapshot; it only updates
 last_checked on the latest one. So the table is a history of changes, and it
 stays small even with auto-refresh every 30 minutes.
 
-grades.json is still written for the old dashboard.py until the new UI reads
-from the database.
+The window (ui.py) reads everything from here.
 """
 
-import json
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass
@@ -130,6 +128,24 @@ def diff(old: Snapshot | None, new: Snapshot) -> list[Change]:
     return changes
 
 
+def row_status(old: Snapshot | None, new: Snapshot) -> dict[tuple[str, int], str]:
+    """For highlighting: {(course name, row index in new): "new" or "changed"}."""
+    if old is None:
+        return {}
+    before = _keyed_rows(old)
+    status, seen = {}, Counter()
+    for course in new.courses:
+        for i, a in enumerate(course.assessments):
+            base = (course.name, a.item, a.date)
+            key = base + (seen[base],)
+            seen[base] += 1
+            if key not in before:
+                status[(course.name, i)] = "new"
+            elif before[key].mark != a.mark:
+                status[(course.name, i)] = "changed"
+    return status
+
+
 def _same_content(a: Snapshot, b: Snapshot) -> bool:
     rows = lambda s: [(c.name, [tuple(vars(x).values()) for x in c.assessments]) for c in s.courses]
     return rows(a) == rows(b)
@@ -145,6 +161,30 @@ def latest_snapshot(conn: sqlite3.Connection, student: str | None = None) -> Sna
     if row is None:
         return None
     return _load_snapshot(conn, row[0], row[1], student)
+
+
+@dataclass
+class History:
+    """What the window needs: the latest state, the one before it, and when it was last checked."""
+    latest: Snapshot | None
+    previous: Snapshot | None
+    last_checked: datetime | None
+    count: int
+
+
+def load_history(conn: sqlite3.Connection, student: str | None = None) -> History:
+    rows = conn.execute(
+        "SELECT id, taken_at, last_checked FROM snapshots WHERE student = ? "
+        "ORDER BY taken_at DESC, id DESC LIMIT 2", (student or "",)
+    ).fetchall()
+    latest = _load_snapshot(conn, rows[0][0], rows[0][1], student) if rows else None
+    previous = _load_snapshot(conn, rows[1][0], rows[1][1], student) if len(rows) > 1 else None
+    last_checked = datetime.fromisoformat(rows[0][2]) if rows else None
+    return History(latest, previous, last_checked, snapshot_count(conn, student))
+
+
+def students_with_history(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute("SELECT DISTINCT student FROM snapshots ORDER BY student")]
 
 
 def _load_snapshot(conn, snapshot_id: int, taken_at: str, student: str | None) -> Snapshot:
@@ -192,12 +232,3 @@ def save_snapshot(conn: sqlite3.Connection, snapshot: Snapshot) -> tuple[list[Ch
 
 def snapshot_count(conn: sqlite3.Connection, student: str | None = None) -> int:
     return conn.execute("SELECT COUNT(*) FROM snapshots WHERE student = ?", (student or "",)).fetchone()[0]
-
-
-def save_snapshot_json(snapshot: Snapshot, path: Path) -> None:
-    # The old dashboard expects {course name: [rows]}, so write that shape for now.
-    legacy = {
-        course["name"]: course["assessments"]
-        for course in snapshot.to_dict()["courses"]
-    }
-    path.write_text(json.dumps(legacy, indent=2), encoding="utf-8")
